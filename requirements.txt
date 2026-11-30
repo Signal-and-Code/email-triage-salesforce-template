@@ -1,0 +1,1 @@
+# Preinstalled: openai, httpx, pydantic, mcp. Add more here.

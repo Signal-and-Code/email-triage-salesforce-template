@@ -1,0 +1,7 @@
+{
+  "name": "email-triage",
+  "entrypoint": "agent.py",
+  "timeoutSec": 300,
+  "retries": 2,
+  "budgetUsd": 10
+}

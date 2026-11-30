@@ -1,0 +1,4 @@
+.env
+.codiedev/
+__pycache__/
+.venv/
