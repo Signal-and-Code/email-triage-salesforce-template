@@ -39,7 +39,7 @@ codiedev agents decide <approval-id> create            # or edit a field: --valu
 | The facts a case needs | `FACTS` and `ID_FACT` in `agent.py`. The prompt, the reply and the approval card all follow them |
 | Priority rules | `PRIORITY_RULES` in `agent.py` |
 | Company name and sign-off | `COMPANY_NAME` and `SIGNATURE` secrets |
-| Real Salesforce | `SALESFORCE=live` plus the `SF_*` secrets (see below) |
+| Real Salesforce | `SALESFORCE=connector` (your company's Codiedev connector, recommended) or `SALESFORCE=live` with the `SF_*` secrets (see below) |
 | Sending approved replies | `REPLY_WEBHOOK_URL`: the agent POSTs `{to, subject, body, in_reply_to}` there |
 | Telling the team | `SLACK_WEBHOOK_URL` (an incoming webhook) posts each approval link |
 | Who can approve | `approvers=[...]` or `teams=[...]` in the `request_approval` calls |
@@ -48,6 +48,32 @@ codiedev agents decide <approval-id> create            # or edit a field: --valu
 Set secrets with `codiedev agents secrets email-triage set KEY=value`. Never put them in code.
 
 ## Salesforce
+
+Two ways to reach your org:
+
+| | `SALESFORCE=connector` (recommended) | `SALESFORCE=live` |
+|---|---|---|
+| Salesforce secrets in the agent | None: Codiedev's MCP gateway holds them | `SF_CLIENT_ID` and `SF_CLIENT_SECRET` |
+| What it may write | Only what your admins allow (e.g. Case, CaseComment) | Whatever the run-as user can |
+| Audit and pause | Every call by this agent in MCP Controls; an admin can pause it | Salesforce's own logs |
+| Needs | Your company's Salesforce connector on Codiedev | Nothing else |
+
+### With your company's connector
+
+1. Do the Salesforce setup below (the Case fields and the integration user), but send the consumer key and secret to whoever installs your connector, not to the agent.
+2. An admin installs the Salesforce connector (Codiedev Admin → your company → Hosted MCP connectors, or ask Codiedev), allows writes to **Case, CaseComment**, and lets agents use it (MCP Controls → Connectors → Salesforce → Policy).
+3. The agent's owner gives it the connector on **Agents → email-triage → Tools**, with full access.
+4. Set:
+
+```bash
+codiedev agents secrets email-triage set SALESFORCE=connector SF_ID_FIELD=Site_ID__c SF_EXTERNAL_ID_FIELD=Email_Key__c
+```
+
+The connector has no upsert, so the agent looks the Case up by `Email_Key__c` first and updates it when found: a retry or a second approved draft still never makes a second Case. `SF_CONNECTOR` picks a connector with another id (default `salesforce`). Locally, `codiedev agents run --local` uses your CLI sign-in; set `MCP_URL` to your company's gateway if the run can't look it up.
+
+> We tested connector mode on Nov 30, 2026 through Codiedev's hosted gateway against a Developer Edition org: history lookup, Case creation and the private comment.
+
+### Salesforce setup
 
 `salesforce-setup/` has everything the agent needs in your org, ready for the Salesforce CLI:
 
@@ -64,7 +90,7 @@ sf project deploy start --target-org <your org>
 sf org assign permset --name Email_Triage_Agent --on-behalf-of INTEGRATION.USER@YOURCOMPANY.COM --target-org <your org>
 ```
 
-3. In Setup, go to **External Client App Manager → Email Triage Agent → Settings → OAuth Settings → Consumer Key and Secret**. Salesforce only shows the secret here. Then set the agent's secrets:
+3. In Setup, go to **External Client App Manager → Email Triage Agent → Settings → OAuth Settings → Consumer Key and Secret**. Salesforce only shows the secret here. For connector mode, hand these to your connector's installer and stop here. For `SALESFORCE=live`, set the agent's secrets:
 
 ```bash
 codiedev agents secrets email-triage set SALESFORCE=live \
