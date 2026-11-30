@@ -49,9 +49,22 @@ Set secrets with `codiedev agents secrets email-triage set KEY=value`. Never put
 
 ## Salesforce
 
-1. In Setup, create an **External Client App**. Turn on OAuth, add the `api` scope, turn on the **client credentials flow**, and set a run-as user that can create Cases. Use a dedicated integration user with only the access it needs.
-2. Optional: add a text field on Case for the site ID (for example `Site_ID__c`). For safe retries, also add an **External ID** text field marked unique (for example `Email_Key__c`).
-3. Set the secrets:
+`salesforce-setup/` has everything the agent needs in your org, ready for the Salesforce CLI:
+
+- Two Case fields: `Site_ID__c`, and `Email_Key__c`, a unique External ID that blocks duplicate Cases.
+- An `Email_Triage_Agent` permission set that can create and read Cases and those two fields.
+- An External Client App, **Email Triage Agent**, with the client credentials flow.
+
+1. Edit the two placeholders. `YOU@YOURCOMPANY.COM` goes in `externalClientApps/Email_Triage.eca-meta.xml`. The run-as user, `INTEGRATION.USER@YOURCOMPANY.COM`, goes in `extlClntAppOauthPolicies/Email_Triage_oauthPlcy.ecaOauthPlcy-meta.xml`. Use a dedicated integration user with only the access it needs.
+2. Deploy, then give the run-as user the permission set:
+
+```bash
+cd salesforce-setup
+sf project deploy start --target-org <your org>
+sf org assign permset --name Email_Triage_Agent --on-behalf-of INTEGRATION.USER@YOURCOMPANY.COM --target-org <your org>
+```
+
+3. In Setup, go to **External Client App Manager → Email Triage Agent → Settings → OAuth Settings → Consumer Key and Secret**. Salesforce only shows the secret here. Then set the agent's secrets:
 
 ```bash
 codiedev agents secrets email-triage set SALESFORCE=live \
@@ -59,9 +72,13 @@ codiedev agents secrets email-triage set SALESFORCE=live \
   SF_ID_FIELD=Site_ID__c SF_EXTERNAL_ID_FIELD=Email_Key__c
 ```
 
-With `SF_EXTERNAL_ID_FIELD` set, the Case is upserted by a key derived from the email's Message-ID. If a run fails after Salesforce created the Case but before the run recorded it, a retry updates that same Case instead of creating a second one. Without that field, `agents.step()` still prevents most repeats, but not that one gap.
+The Case is upserted by a key derived from the email's Message-ID. If a run fails after Salesforce created the Case but before the run recorded it, a retry updates that same Case instead of creating a second one. The same applies when someone approves a second draft for the same email: it updates the existing Case. Notes go on the Case as private Case comments.
 
-Notes go on the Case as private Case comments.
+> We tested this end to end on a Salesforce Developer Edition org on Nov 30, 2026: sign-in, Case history lookup, Case creation with an approver's edit, the private comment, and a replay that updated the same Case.
+
+Common errors:
+- `invalid_client_id`: the key belongs to a different app or org. Check `SF_INSTANCE_URL`.
+- `no client credentials user enabled`: the app has no run-as user. Check **Policies → OAuth Policies → Run As**.
 
 ## Connecting your inbox
 
@@ -84,6 +101,7 @@ Approved replies go to `REPLY_WEBHOOK_URL`, with `X-Shared-Secret: $REPLY_WEBHOO
 | `samples/` | Three synthetic emails: missing every fact, missing the site ID, complete |
 | `tests/` | Offline checks for the fact rules and masking (`python -m unittest discover tests`) |
 | `tools/send_email.py` | Posts a sample to the deployed agent's webhook |
+| `salesforce-setup/` | The Case fields, permission set and External Client App, for `sf project deploy start` |
 | `AGENTS.md` | Codiedev agent reference for your coding agent |
 
 ## A note on customer data

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExternalClientApplication xmlns="http://soap.sforce.com/2006/04/metadata">
+    <contactEmail>YOU@YOURCOMPANY.COM</contactEmail>
+    <description>Codiedev email triage agent (client credentials)</description>
+    <distributionState>Local</distributionState>
+    <isProtected>false</isProtected>
+    <label>Email Triage Agent</label>
+</ExternalClientApplication>

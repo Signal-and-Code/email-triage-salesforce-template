@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PermissionSet xmlns="http://soap.sforce.com/2006/04/metadata">
+    <label>Email Triage Agent</label>
+    <description>What the email triage agent needs: create and read Cases and their two custom fields.</description>
+    <fieldPermissions><field>Case.Site_ID__c</field><editable>true</editable><readable>true</readable></fieldPermissions>
+    <fieldPermissions><field>Case.Email_Key__c</field><editable>true</editable><readable>true</readable></fieldPermissions>
+    <objectPermissions><object>Case</object><allowCreate>true</allowCreate><allowRead>true</allowRead><allowEdit>true</allowEdit><allowDelete>false</allowDelete><modifyAllRecords>false</modifyAllRecords><viewAllRecords>false</viewAllRecords></objectPermissions>
+</PermissionSet>

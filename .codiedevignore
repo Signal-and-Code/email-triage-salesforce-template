@@ -4,3 +4,4 @@ tools/
 samples/
 tests/
 .venv/
+salesforce-setup/

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Email_Key__c</fullName>
+    <label>Email Key</label>
+    <description>Set by the email triage agent: a key from the email's Message-ID, so a retried run updates the same Case.</description>
+    <type>Text</type>
+    <length>32</length>
+    <externalId>true</externalId>
+    <unique>true</unique>
+    <caseSensitive>false</caseSensitive>
+    <required>false</required>
+</CustomField>
