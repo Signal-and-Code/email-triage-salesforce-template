@@ -11,8 +11,9 @@ Started with {"email": {"message_id", "from", "subject", "body"}}, e.g.
   3. ask a person in Codiedev, with the draft in editable fields
   4. the person's decision starts a new run that does what they chose
 
-SALESFORCE=fake keeps Cases in agent state; SALESFORCE=live uses the REST API
-(see salesforce.py).
+SALESFORCE=fake keeps Cases in agent state; SALESFORCE=connector goes through your
+company's Salesforce connector on Codiedev's MCP gateway; SALESFORCE=live uses the
+REST API with the agent's own credentials (see salesforce.py).
 """
 
 import hmac

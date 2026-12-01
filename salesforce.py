@@ -1,5 +1,10 @@
 """The email intake and Salesforce, behind one interface so agent.py never changes.
-Pick one with SALESFORCE=fake|live.
+Pick one with SALESFORCE=fake|connector|live:
+  fake       Cases kept in agent state, no account needed
+  connector  your company's Salesforce connector on Codiedev's MCP gateway (recommended:
+             no Salesforce secrets in the agent, writes limited to what your admins allow,
+             every call audited)
+  live       the Salesforce REST API with the agent's own client credentials
 
   normalize(payload)                 -> {id, subject, body, customer, customer_name, from}
   history(email, exclude)            -> the sender's recent Cases, newest first
@@ -183,6 +188,110 @@ class Salesforce(_EmailIntake):
         return self._event(ticket_id, "note", text=text, on_case=case_id)
 
 
+class _Gateway:
+    """A minimal MCP client (streamable HTTP, JSON responses) for one connector on the
+    company's MCP gateway, synchronous like the rest of the agent. The gateway signs
+    in to the vendor; the agent only presents its own Codiedev key."""
+
+    def __init__(self, connector: str):
+        base = os.environ.get("CODIEDEV_MCP_URL") or os.environ.get("MCP_URL")
+        if not base:  # a local run or an older runtime: ask Codiedev where the gateway is
+            base = self._lookup()
+        self.url = f"{base.rstrip('/')}/mcp/{urllib.parse.quote(connector)}"
+        key = os.environ.get("CODIEDEV_API_KEY") or os.environ.get("CODIEDEV_TOKEN")
+        if not key:
+            raise RuntimeError("SALESFORCE=connector needs CODIEDEV_API_KEY (set in a run) or CODIEDEV_TOKEN (your CLI token, locally)")
+        self.headers = {"Authorization": f"Bearer {key}", "Accept": "application/json, text/event-stream"}
+        self.session = None
+        self._id = 0
+
+    @staticmethod
+    def _lookup() -> str:
+        agents_url = os.environ.get("CODIEDEV_AGENTS_URL", "").rstrip("/")
+        token = os.environ.get("CODIEDEV_RUN_TOKEN") or os.environ.get("CODIEDEV_API_KEY") or os.environ.get("CODIEDEV_TOKEN")
+        if not agents_url or not token:
+            raise RuntimeError("SALESFORCE=connector: set MCP_URL to your company's MCP gateway (MCP Controls), or run inside Codiedev")
+        info = _http("GET", f"{agents_url}/api/agents/v1/mcp", {"Authorization": f"Bearer {token}"})
+        if not info.get("url"):
+            raise RuntimeError(info.get("reason") or "Your company has no MCP connectors yet")
+        return info["url"]
+
+    def _post(self, message: dict) -> dict:
+        headers = {**self.headers, **({"Mcp-Session-Id": self.session} if self.session else {})}
+        req = urllib.request.Request(self.url, data=json.dumps(message).encode(), method="POST", headers={"Content-Type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                self.session = res.headers.get("Mcp-Session-Id") or self.session
+                raw = res.read().decode()
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"MCP gateway {e.code}: {e.read().decode(errors='replace')[:300]}") from None
+        if not raw:
+            return {}
+        if raw.lstrip().startswith("event:") or raw.lstrip().startswith("data:"):  # an SSE frame
+            raw = next(line[5:].strip() for line in raw.splitlines() if line.startswith("data:"))
+        return json.loads(raw)
+
+    def call(self, tool: str, args: dict) -> dict:
+        if not self.session:
+            self._post({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": os.environ.get("CODIEDEV_AGENT", "email-triage"), "version": "1"}}})
+            self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self._id += 1
+        out = self._post({"jsonrpc": "2.0", "id": self._id, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+        if out.get("error"):
+            raise RuntimeError(f"Salesforce connector {tool}: {out['error'].get('message')}")
+        text = "".join(c.get("text", "") for c in out.get("result", {}).get("content", []))
+        if out.get("result", {}).get("isError"):
+            raise RuntimeError(f"Salesforce connector {tool}: {text[:500]}")
+        return json.loads(text) if text else {}
+
+
+class SalesforceConnector(_EmailIntake):
+    """Salesforce through your company's connector on Codiedev's MCP gateway: no Salesforce
+    secrets in the agent. An admin installs the connector (MCP Controls), allows Case and
+    CaseComment writes, and gives this agent the connector (Agents -> the agent -> Tools).
+    Optional: SF_CONNECTOR (default "salesforce"), SF_ID_FIELD, SF_EXTERNAL_ID_FIELD (as in live:
+    the Case is found by key_for(message_id) before it's created, so a retry updates it)."""
+
+    name = "salesforce_connector"
+
+    def __init__(self):
+        self.gw = _Gateway(os.environ.get("SF_CONNECTOR", "salesforce"))
+
+    def history(self, email_addr: str, exclude: str = "") -> list:
+        if not email_addr:
+            return []
+        esc = email_addr.replace("\\", "\\\\").replace("'", "\\'")
+        res = self.gw.call("soql_query", {"query": f"SELECT Subject, Status, Description, CreatedDate FROM Case WHERE SuppliedEmail = '{esc}' ORDER BY CreatedDate DESC LIMIT 5"})
+        return [{"subject": r.get("Subject") or "", "status": r.get("Status"), "summary": (r.get("Description") or "")[:300], "created": r.get("CreatedDate", "")}
+                for r in res.get("records", [])]
+
+    def create_case(self, ticket_id: str, ticket: dict, case: dict) -> dict:
+        fields = self._case_fields(ticket, case)
+        ext = os.environ.get("SF_EXTERNAL_ID_FIELD")
+        found = None
+        if ext:
+            key = key_for(ticket_id)  # hex, safe in SOQL
+            fields[ext] = key
+            rows = self.gw.call("soql_query", {"query": f"SELECT Id FROM Case WHERE {ext} = '{key}' LIMIT 1"}).get("records", [])
+            found = rows[0]["Id"] if rows else None
+        if found:
+            self.gw.call("update_record", {"object": "Case", "id": found, "fields": {k: v for k, v in fields.items() if k != ext}})
+            case_id = found
+        else:
+            case_id = self.gw.call("create_record", {"object": "Case", "fields": fields})["id"]
+        number = self.gw.call("get_record", {"object": "Case", "id": case_id}).get("CaseNumber")
+        agents.state.update(f"email:{key_for(ticket_id)}", lambda old: {**(old or {}), "case_id": case_id})
+        self._event(ticket_id, "case", case_id=case_id, case_number=number)
+        return {"created": True, "case_id": case_id, "case_number": number}
+
+    def add_note(self, ticket_id: str, text: str) -> dict:
+        """A private comment on the Case once one exists; on the email's record either way."""
+        case_id = (agents.state.get(f"email:{key_for(ticket_id)}") or {}).get("case_id")
+        if case_id:
+            self.gw.call("create_record", {"object": "CaseComment", "fields": {"ParentId": case_id, "CommentBody": text, "IsPublished": False}})
+        return self._event(ticket_id, "note", text=text, on_case=case_id)
+
+
 def get():
     mode = os.environ.get("SALESFORCE", "fake").lower()
-    return {"fake": SalesforceFake, "live": Salesforce}[mode]()
+    return {"fake": SalesforceFake, "connector": SalesforceConnector, "live": Salesforce}[mode]()

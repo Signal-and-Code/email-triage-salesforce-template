@@ -61,3 +61,55 @@ class Redaction(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConnectorMode(unittest.TestCase):
+    """SALESFORCE=connector: Salesforce through the company's MCP gateway, no secrets in the agent."""
+
+    def setUp(self):
+        import salesforce
+        self.sf = salesforce
+        self.state = {}
+        state = types.SimpleNamespace(get=lambda k: self.state.get(k), update=lambda k, fn: self.state.__setitem__(k, fn(self.state.get(k))) or self.state[k])
+        salesforce.agents.state = state
+        os.environ.update({"MCP_URL": "https://mcp.example", "CODIEDEV_TOKEN": "cdv_test", "SF_EXTERNAL_ID_FIELD": "Email_Key__c"})
+        self.calls = []
+        self.existing = []
+
+        def call(_gw, tool, args):
+            self.calls.append((tool, args))
+            if tool == "soql_query":
+                return {"records": [{"Id": i} for i in self.existing]}
+            if tool == "create_record":
+                return {"id": "500NEW"}
+            if tool == "get_record":
+                return {"CaseNumber": "00000042"}
+            return {}
+        salesforce._Gateway.call = call
+        self.desk = salesforce.SalesforceConnector()
+        self.ticket = {"id": "<a@example.com>", "customer": "a@example.com", "customer_name": "A"}
+        self.case = {"subject": "S", "description": "D", "priority": "High", "site_id": "40217"}
+
+    def tearDown(self):
+        for k in ("MCP_URL", "CODIEDEV_TOKEN", "SF_EXTERNAL_ID_FIELD"):
+            os.environ.pop(k, None)
+
+    def test_creates_a_case_keyed_by_the_email(self):
+        out = self.desk.create_case(self.ticket["id"], self.ticket, self.case)
+        self.assertEqual(out, {"created": True, "case_id": "500NEW", "case_number": "00000042"})
+        tool, args = self.calls[1]
+        self.assertEqual(tool, "create_record")
+        self.assertEqual(args["fields"]["Email_Key__c"], self.sf.key_for(self.ticket["id"]))
+        self.assertIn(f"Email_Key__c = '{self.sf.key_for(self.ticket['id'])}'", self.calls[0][1]["query"])
+
+    def test_a_retry_updates_the_same_case(self):
+        self.existing = ["500OLD"]
+        out = self.desk.create_case(self.ticket["id"], self.ticket, self.case)
+        self.assertEqual(out["case_id"], "500OLD")
+        self.assertEqual([c[0] for c in self.calls], ["soql_query", "update_record", "get_record"])
+        self.assertNotIn("Email_Key__c", self.calls[1][1]["fields"])
+
+    def test_note_goes_on_the_case_as_a_private_comment(self):
+        self.state[f"email:{self.sf.key_for(self.ticket['id'])}"] = {"case_id": "500OLD"}
+        self.desk.add_note(self.ticket["id"], "hello")
+        self.assertEqual(self.calls[0], ("create_record", {"object": "CaseComment", "fields": {"ParentId": "500OLD", "CommentBody": "hello", "IsPublished": False}}))
